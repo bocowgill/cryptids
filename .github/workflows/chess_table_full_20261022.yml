@@ -1,0 +1,83 @@
+name: Chess draft remaining upstream checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chess-769344-review
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'bocowgill/cryptids'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      ELAN_NO_UPDATE_CHECK: '1'
+      LEAN_NUM_THREADS: '1'
+      CHESS_REMOTE: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the exact review tree and check frozen files
+        run: |
+          git rev-parse HEAD^
+          git fetch --depth=1 https://github.com/google-deepmind/cryptids.git \
+            ba39ee6b0ce16cdaf8e7db58997e9859a854385a
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/chess_table_full_20261022.yml'
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+
+          manifest = json.loads(Path("docs/chess/m1/reference-v1.json").read_text())
+          for path in ("Cryptids/Chess.lean", "Cryptids/Chess/Spec.lean", "Cryptids/Chess/SpecLemmas.lean"):
+              assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == manifest["sha256"][path], path
+          src = Path("docs/chess/m1/source/Chess.lean.txt")
+          assert hashlib.sha256(src.read_bytes()).hexdigest() == manifest["source_sha256"]
+          PY
+          git diff --name-only ba39ee6b0ce16cdaf8e7db58997e9859a854385a HEAD^ -- '*.lean' | python3 -c '
+          import sys
+          from pathlib import Path
+          for name in sys.stdin.read().splitlines():
+              base = name == "Cryptids.lean"
+              for n, line in enumerate(Path(name).read_text().splitlines(), 1):
+                  if not base and len(line) > 100:
+                      raise SystemExit(f"{name}:{n}: over 100 characters")
+          '
+      - name: Install comparator sandbox
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq bubblewrap >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: leanprover/lean-action@fe408643ea7367d8c0404a8be3975bb145f5fb64
+        with:
+          auto-config: 'false'
+          build: 'false'
+          test: 'false'
+          lint: 'false'
+          use-mathlib-cache: 'false'
+          use-github-cache: 'false'
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            .lake/packages
+            .lake/build
+          key: chess-769344-draft-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            chess-769344-draft-v1-${{ runner.os }}-
+      - name: Fetch pinned Mathlib cache
+        run: timeout --signal=TERM --kill-after=10s 900s lake exe cache get Mathlib
+      - name: Verify existing machine tables and initializers
+        run: timeout --signal=TERM --kill-after=10s 300s python3 verify.py
+      - name: Verify all existing upstream comparator targets
+        if: ${{ !cancelled() }}
+        run: timeout --signal=TERM --kill-after=10s 1200s lake comparator --config comparator/all.json
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: always()
+        with:
+          path: |
+            .lake/packages
+            .lake/build
+          key: chess-769344-draft-v1-${{ runner.os }}-${{ github.sha }}
