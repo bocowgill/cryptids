@@ -1,0 +1,69 @@
+name: Chess draft bridge and rule fixtures
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chess-769344-bridge
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'bocowgill/cryptids'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ELAN_NO_UPDATE_CHECK: '1'
+      LEAN_NUM_THREADS: '1'
+      CHESS_REMOTE: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the exact review tree and check frozen files
+        run: |
+          git rev-parse HEAD^
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/chess_table_full_20261022.yml'
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+
+          manifest = json.loads(Path("docs/chess/m1/reference-v1.json").read_text())
+          for path in ("Cryptids/Chess.lean", "Cryptids/Chess/Spec.lean", "Cryptids/Chess/SpecLemmas.lean"):
+              assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == manifest["sha256"][path], path
+          src = Path("docs/chess/m1/source/Chess.lean.txt")
+          assert hashlib.sha256(src.read_bytes()).hexdigest() == manifest["source_sha256"]
+          PY
+          git diff --name-only HEAD^^ HEAD^ -- '*.lean' | python3 -c '
+          import sys
+          from pathlib import Path
+          for name in sys.stdin.read().splitlines():
+              base = name == "Cryptids.lean"
+              for n, line in enumerate(Path(name).read_text().splitlines(), 1):
+                  if not base and len(line) > 100:
+                      raise SystemExit(f"{name}:{n}: over 100 characters")
+          '
+      - uses: leanprover/lean-action@fe408643ea7367d8c0404a8be3975bb145f5fb64
+        with:
+          auto-config: 'false'
+          build: 'false'
+          test: 'false'
+          lint: 'false'
+          use-mathlib-cache: 'false'
+          use-github-cache: 'false'
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            .lake/packages
+            .lake/build
+          key: chess-769344-draft-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            chess-769344-draft-v1-${{ runner.os }}-
+      - name: Fetch pinned Mathlib cache
+        run: timeout --signal=TERM --kill-after=10s 900s lake exe cache get Mathlib
+      - name: Check the tape bridge and frozen-reference rule fixtures
+        run: |
+          timeout --signal=TERM --kill-after=10s 300s lake --wfail build \
+            Cryptids.Chess.MachineBridge Cryptids.Chess.Fixtures
+          timeout --signal=TERM --kill-after=10s 120s \
+            lake env lean -DwarningAsError=true --run scripts/RunChessM2.lean --rules
